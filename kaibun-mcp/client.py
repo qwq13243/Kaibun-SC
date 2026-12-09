@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -37,6 +38,14 @@ class KaibunClient:
         token = str(data.get("token") or "")
         if not url or not token:
             raise KaibunClientError("Kaibun-SC 连接文件缺少 url 或 token，请重启 start.py。")
+        endpoint = urlsplit(url)
+        if (
+            endpoint.scheme != "http"
+            or endpoint.hostname not in {"127.0.0.1", "localhost", "::1"}
+            or endpoint.username is not None
+            or endpoint.password is not None
+        ):
+            raise KaibunClientError("Kaibun-SC 连接地址必须是本机 HTTP 服务。")
         return url, token
 
     def request(
@@ -52,7 +61,8 @@ class KaibunClient:
         target = f"{url}/{path.lstrip('/')}"
         headers = {"x-kaibun-token": token}
         try:
-            with httpx.Client(timeout=timeout) as client:
+            # This service is loopback-only, including when Codex is using a system proxy.
+            with httpx.Client(timeout=timeout, trust_env=False) as client:
                 resp = client.request(method, target, params=params, json=json_body, headers=headers)
         except httpx.ConnectError:
             raise KaibunClientError(

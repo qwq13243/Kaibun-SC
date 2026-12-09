@@ -112,7 +112,7 @@ class VideoExport:
                 return None
             stat = path.stat()
             voices.append((line['id'], path.name, stat.st_size, stat.st_mtime_ns))
-        data = {'version': 34, 'scenes': doc['scenes'], 'outline': doc.get('outline'), 'voices': voices}
+        data = {'version': 36, 'scenes': doc['scenes'], 'outline': doc.get('outline'), 'voices': voices}
         if mute_missing_audio:
             data['mute_missing_audio'] = True
         if theme_fingerprint_override is not None:
