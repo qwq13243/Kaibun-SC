@@ -62,6 +62,8 @@ def install_voice_routes(app, store, adapter, author, exports, get_story):
             targets = [line for line in all_targets if line['id'] not in ready]
         if any(line.get('imported_untranslated') for line in targets):
             raise HTTPException(422, '请先整理并确认导入台词的日文和中文')
+        if any(line.get('voice_override_stale') for line in targets):
+            raise HTTPException(422, '有台词修改了日文但尚未同步或确认句内配音覆盖，请先在微调中处理后再补齐配音')
         job = dict(id=uuid.uuid4().hex, mode=body.mode, status='working' if targets else 'done', total=len(targets), completed=0, failed=0, errors=[], message='正在生成配音' if targets else '没有缺失语音')
         doc['voice_job'] = job
         store.save(doc)

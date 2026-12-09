@@ -4,6 +4,13 @@
 <meta charset="utf-8">
 <script type="importmap">{"imports":{"@/":"/src/"}}</script>
 <style>
+@font-face{font-family:'ShinyYuanti';src:url('/dialogue-themes/fonts/yuanti.woff2') format('woff2');font-display:block}
+@font-face{font-family:'ShinyHumming';src:url('/dialogue-themes/fonts/primula-HummingStd-E-2.woff2') format('woff2');font-display:block}
+@font-face{font-family:'ShinyHumming';src:url('/dialogue-themes/fonts/primula-HummingStd-E-1.woff2') format('woff2');font-display:block}
+@font-face{font-family:'ShinyRounded';src:url('/dialogue-themes/fonts/RoundedMplus1c-Medium.ttf') format('truetype');font-weight:400 500;font-style:normal;font-display:block}
+@font-face{font-family:'ShinyRounded';src:url('/dialogue-themes/fonts/RoundedMplus1c-Bold.ttf') format('truetype');font-weight:600 800;font-style:normal;font-display:block}
+@font-face{font-family:'AlimamaShuHeiTi';src:url('/dialogue-themes/fonts/AlimamaShuHeiTi.ttf') format('truetype');font-display:block}
+@font-face{font-family:'TsunagiGothic';src:url('/dialogue-themes/fonts/TsunagiGothic.ttf') format('truetype');font-display:block}
 *{box-sizing:border-box}
 html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#242731;font-family:'Microsoft YaHei','Noto Sans CJK SC',sans-serif}
 #bg{position:absolute;inset:0;width:100%;height:100%;object-fit:cover;z-index:0}
@@ -12,17 +19,30 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#242731;fon
 .background{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
 .actor{position:absolute;top:0;bottom:0}
 canvas{width:100%;height:100%;display:block}
+.portrait-wrap{position:absolute;inset:0;display:none;align-items:flex-end;justify-content:center;pointer-events:none;overflow:visible}
+.portrait{max-height:92%;max-width:46%;width:auto;height:auto;object-fit:contain;transform-origin:bottom center;display:block}
 .fallback{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:white;font-size:48px}
 #sub{position:absolute;z-index:20;bottom:30px;left:8%;width:84%;padding:15px 36px;border-radius:22px;text-align:center;font-weight:bold;font-size:48px;line-height:1.35;overflow-wrap:anywhere;color:white;-webkit-text-stroke:1px black;paint-order:stroke fill;text-shadow:0 1px 2px black}
+#dialogue-layer{position:absolute;inset:0;z-index:20;pointer-events:none;display:none}
+#dl-box{position:absolute;box-sizing:border-box;overflow:hidden}
+#dl-box-img{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:none}
+#dl-name{position:absolute;overflow:hidden;display:none}
+#dl-name-img{position:absolute;inset:0;width:100%;height:100%;object-fit:fill;pointer-events:none;display:none}
+#dl-name-text{position:relative;z-index:1}
+#dl-ja,#dl-zh{position:relative;z-index:1;margin:0}
 </style>
 </head>
 <body>
-<div id="stage"></div><div id="sub"></div>
+<div id="stage"></div><div id="sub"></div><div id="dialogue-layer"><div id="dl-name"><img id="dl-name-img" alt=""><span id="dl-name-text"></span></div><div id="dl-box"><img id="dl-box-img" alt=""><p id="dl-ja"></p><p id="dl-zh"></p></div></div>
 <script type="module">
 import {StandEngine} from '/src/components/conversations/stand/StandEngine';
 import {loadSpineRuntime} from '/src/components/conversations/stand/spineRuntime';
 import {performancePose} from '/src/components/kaibun/performance';
+import {resolvePortrait,portraitTransform} from '/src/components/kaibun/portraitResolver';
+import {actorLeftPx,depthTransform,moveDurationMs,playActorStageEffects,playCameraEffect} from '/src/components/kaibun/stageMotion';
+import {computeDialogueCss,resolveSubtitleLines} from '/src/components/kaibun/dialogueStyle';
 const stage=document.querySelector('#stage'),sub=document.querySelector('#sub');
+const dlLayer=document.querySelector('#dialogue-layer'),dlBox=document.querySelector('#dl-box'),dlBoxImg=document.querySelector('#dl-box-img'),dlName=document.querySelector('#dl-name'),dlNameImg=document.querySelector('#dl-name-img'),dlNameText=document.querySelector('#dl-name-text'),dlJa=document.querySelector('#dl-ja'),dlZh=document.querySelector('#dl-zh');
 const painted=()=>new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)));
 let failure=null,active=null;
 let referenceHeight=0;
@@ -39,12 +59,12 @@ function bankAt(index){
 }
 function slotAt(bank,index){
 
- const node=document.createElement('div'),canvas=document.createElement('canvas'),label=document.createElement('div');
- node.className='actor';label.className='fallback';node.append(canvas,label);bank.node.append(node);
+ const node=document.createElement('div'),fx=document.createElement('div'),canvas=document.createElement('canvas'),portraitWrap=document.createElement('div'),portrait=document.createElement('img'),label=document.createElement('div');
+ node.className='actor';fx.style.cssText='position:absolute;inset:0';portraitWrap.className='portrait-wrap';portrait.className='portrait';portraitWrap.append(portrait);label.className='fallback';fx.append(canvas,portraitWrap,label);node.append(fx);bank.node.append(node);
  canvas.addEventListener('webglcontextlost',()=>{failure='Export WebGL context was lost';});
- const slot={node,canvas,label,engine:null,gl:null,outfit:null,actor:null};slots.push(slot);return slot;
+ const slot={node,fx,canvas,portraitWrap,portrait,label,engine:null,gl:null,outfit:null,actor:null,portraitSrc:''};slots.push(slot);return slot;
 }
-function shotKey(item){return JSON.stringify([item.background||'',item.actors.map(a=>[a.id,a.outfit||null,a.height||1000,a.name||''])]);}
+function shotKey(item){return JSON.stringify([item.background||'',item.actors.map(a=>[a.id,a.outfit||null,a.portraits||null,a.portraitStyle||null,a.height||1000,a.name||''])]);}
 function subtitleLayout(text){
  if(layouts.has(text))return layouts.get(text);
  const measure=sub.cloneNode(false);measure.removeAttribute('id');const computed=getComputedStyle(sub);
@@ -65,11 +85,21 @@ function directionFor(item,actor,index=0){
  return {...pose,speaking:actor.speaking,looking:true,nod:null};
 }
 
+function applyPortrait(slot,actor,mood){
+ const src=resolvePortrait(actor.portraits,mood);
+ if(!src){slot.portraitWrap.style.display='none';slot.label.style.display='flex';slot.label.textContent=actor.name||actor.id;return;}
+ slot.portraitWrap.style.display='flex';slot.label.style.display='none';
+ if(slot.portraitSrc!==src){slot.portrait.src=src;slot.portraitSrc=src;}
+ slot.portrait.style.transform=portraitTransform(actor.portraitStyle);
+}
+
 function direct(bank,item){
  for(const actor of item.actors){
   const slot=bank.slots.find(s=>s.actor===actor.id);
+  const dir=directionFor(item,actor);
   slot.node.style.opacity=actor.isSpeaker?'1':'0.85';slot.node.style.zIndex=actor.isSpeaker?'10':String(item.actors.indexOf(actor));
-  slot.engine?.direct(directionFor(item,actor),false);
+  if(actor.outfit){slot.engine?.direct(dir,false);}
+  else if(actor.portraits){applyPortrait(slot,actor,dir.mood);}
  }
 }
 async function prepareShot(item){
@@ -94,8 +124,19 @@ async function prepareShot(item){
   if(!slot)slot=slotAt(bank,0);
   used.add(slot);bank.slots.push(slot);bank.visible.push(actor.id);slot.actor=actor.id;bank.node.append(slot.node);
   slot.node.style.display='block';slot.node.style.width=innerWidth+'px';
-  slot.canvas.style.display=actor.outfit?'block':'none';slot.label.style.display=actor.outfit?'none':'flex';
-  if(!actor.outfit){slot.label.textContent=actor.name||actor.id;slot.outfit=null;continue;}
+  slot.canvas.style.display=actor.outfit?'block':'none';
+  if(!actor.outfit){
+   slot.outfit=null;
+   if(actor.portraits){
+    const dir=directionFor(item,actor);
+    applyPortrait(slot,actor,dir.mood);
+    if(slot.portraitSrc&&!slot.portrait.complete)await slot.portrait.decode().catch(()=>{});
+   }else{
+    slot.portraitWrap.style.display='none';slot.label.style.display='flex';slot.label.textContent=actor.name||actor.id;
+   }
+   continue;
+  }
+  slot.portraitWrap.style.display='none';slot.label.style.display='none';
   if(!slot.engine){slot.engine=new StandEngine(slot.canvas,await loadSpineRuntime(),'waist');slot.gl=slot.canvas.getContext('webgl');}
   if(slot.outfit!==actor.outfit){await slot.engine.load({id:actor.outfit,url:'/assets/spine/idols/'+actor.outfit+'/'});slot.outfit=actor.outfit;}
   slot.engine.direct(directionFor(item,actor),false);
@@ -105,6 +146,54 @@ async function prepareShot(item){
  for(const slot of bank.slots)if(!active?.slots.includes(slot))slot.engine?.setPaused(true);
  bank.key=key;return bank;
 }
+function renderDialogue(item){
+ const theme=item.dialogueTheme;
+ if(!theme){
+  dlLayer.style.display='none';sub.style.display='block';
+  Object.assign(sub.style,subtitleLayout(item.zh||''));sub.style.backgroundColor=item.color+'c7';sub.textContent=item.zh||'';
+  return;
+ }
+ sub.style.display='none';
+ const {primary,secondary,primaryLang}=resolveSubtitleLines(theme,item.zh||'',item.ja||'');
+ const css=computeDialogueCss(theme,item.color,primaryLang);
+ if(!css.visible){dlLayer.style.display='none';return;}
+ dlLayer.style.display='block';
+ Object.assign(dlBox.style,css.boxStyle);
+ if(css.boxImageUrl){dlBoxImg.src=css.boxImageUrl;Object.assign(dlBoxImg.style,css.boxImageStyle);dlBoxImg.style.display='block';}
+ else{dlBoxImg.style.display='none';dlBoxImg.removeAttribute('src');}
+ if(css.showNameplate&&item.speakerName){
+  Object.assign(dlName.style,css.nameplateStyle);dlName.style.display='block';dlNameText.textContent=item.speakerName;
+  dlNameText.lang=css.nameplateLang||'';
+  if(css.nameplateImageUrl){dlNameImg.src=css.nameplateImageUrl;dlNameImg.style.opacity=String(theme.nameplate.bgOpacity);dlNameImg.style.display='block';}
+  else{dlNameImg.style.display='none';dlNameImg.removeAttribute('src');}
+ }else{dlName.style.display='none';}
+ Object.assign(dlZh.style,css.primaryTextStyle);dlZh.textContent=primary;dlZh.lang=primaryLang;
+ dlJa.lang='ja';
+ if(secondary){Object.assign(dlJa.style,css.secondaryTextStyle);dlJa.textContent=secondary;dlJa.style.display='block';}
+ else{dlJa.style.display='none';dlJa.textContent='';}
+ const effBorder=(theme.box.mode==='none')?0:(theme.box.borderWidth||0);
+ const maxH=Math.max(30,(theme.box.height/100)*innerHeight-effBorder*2-theme.box.paddingTop-theme.box.paddingBottom);
+ const maxS=theme.text.fontSize||48,minS=theme.text.minFontSize||14;
+ let fitted=false;
+ for(let size=maxS;size>=minS;size-=1){
+  dlZh.style.fontSize=size+'px';
+  if(secondary)dlJa.style.fontSize=Math.max(12,Math.round(size*.72))+'px';
+  const total=(secondary?dlJa.getBoundingClientRect().height+6:0)+dlZh.getBoundingClientRect().height;
+  if(total<=maxH){fitted=true;break;}
+ }
+ // Safety net for very long bilingual text: shrink below minFontSize down to 10px & tighten lineHeight so text is never clipped mid-sentence.
+ if(!fitted){
+  dlZh.style.lineHeight=String(Math.min(Number(theme.text.lineHeight)||1.35,1.18));
+  if(secondary)dlJa.style.lineHeight='1.15';
+  for(let size=minS-1;size>=10;size-=1){
+   dlZh.style.fontSize=size+'px';
+   if(secondary)dlJa.style.fontSize=Math.max(10,Math.round(size*.76))+'px';
+   const total=(secondary?dlJa.getBoundingClientRect().height+4:0)+dlZh.getBoundingClientRect().height;
+   if(total<=maxH||size<=10)break;
+  }
+ }
+}
+
 function commitShot(bank,item){
  healthy();
  if(active!==bank){
@@ -118,11 +207,20 @@ function commitShot(bank,item){
  const height=reference*ratio,bottom=reference*(1.06-ratio);
  for(const [index,actor] of item.actors.entries()){
   const slot=bank.slots.find(s=>s.actor===actor.id);
-  slot.node.style.width=innerWidth+'px';slot.node.style.left=((index+.5)*innerWidth/item.actors.length-innerWidth/2)+'px';
+  const m=actor.stageMotion||{};
+  const leftDur=m.animate_slot?moveDurationMs(m.move_speed):0;
+  const depthDur=m.animate_depth?moveDurationMs(m.move_speed):0;
+  slot.node.style.width=innerWidth+'px';
+  slot.node.style.transformOrigin='bottom center';
+  slot.node.style.transition=`left ${leftDur}ms cubic-bezier(0.22, 1, 0.36, 1), transform ${depthDur}ms cubic-bezier(0.22, 1, 0.36, 1), opacity 300ms ease`;
+  slot.node.style.left=actorLeftPx(m.slot,index,item.actors.length,innerWidth);
+  slot.node.style.transform=depthTransform(m.depth)||'';
+  playActorStageEffects(slot.fx,m,false);
   if(slot.engine)slot.engine.groundFrame={height,bottom};
  }
+ playCameraEffect(stage,item.camera?.effect,false);
  direct(bank,item);
- Object.assign(sub.style,subtitleLayout(item.zh||''));sub.style.backgroundColor=item.color+'c7';sub.textContent=item.zh||'';
+ renderDialogue(item);
 }
 window.show=async item=>{const bank=await prepareShot(item);commitShot(bank,item);await painted();healthy();};
 window.setSegment=(item,index)=>{
@@ -131,7 +229,9 @@ window.setSegment=(item,index)=>{
   const state=Object.assign({},...item.segments.slice(0,index+1).map(part=>part.actor_states?.[actor.id]||{}));
   const explicit=Object.keys(state).length>0;if(!explicit&&!actor.isSpeaker)continue;
   const slot=active.slots.find(s=>s.actor===actor.id);
-  slot?.engine?.direct(directionFor(item,actor,index),false);
+  const dir=directionFor(item,actor,index);
+  if(actor.outfit){slot?.engine?.direct(dir,false);}
+  else if(actor.portraits&&slot){applyPortrait(slot,actor,dir.mood);}
  }
  healthy();
 };
@@ -155,9 +255,28 @@ window.playLine=async item=>{
 window.prepare=async entries=>{
  referenceHeight=Math.max(1,...entries.flatMap(item=>item.actors.filter(actor=>actor.outfit).map(actor=>actor.height||1000)));
  const resources=new Set();
- for(const item of entries){subtitleLayout(item.zh||'');if(item.background)resources.add(item.background);for(const actor of item.actors)if(actor.outfit)for(const file of ['data.json','data.atlas','data.png'])resources.add('/assets/spine/idols/'+actor.outfit+'/'+file);}
+ const fontLoads=new Set();
+ const sampleChars=entries.map(e=>`${e.speakerName||''}${e.zh||''}${e.ja||''}`).join('').slice(0,240)||'あいう漢字';
+ for(const item of entries){
+  if(!item.dialogueTheme)subtitleLayout(item.zh||'');
+  if(item.background)resources.add(item.background);
+  if(item.dialogueTheme?.box?.imageUrl)resources.add(item.dialogueTheme.box.imageUrl);
+  if(item.dialogueTheme?.nameplate?.imageUrl)resources.add(item.dialogueTheme.nameplate.imageUrl);
+  const ff=item.dialogueTheme?.text?.fontFamily||'';
+  if(ff){
+   const tw=item.dialogueTheme?.text?.fontWeight||'500';
+   const nw=item.dialogueTheme?.nameplate?.fontWeight||tw;
+   fontLoads.add(`${tw} 37px ${ff}`);
+   fontLoads.add(`${nw} 37px ${ff}`);
+  }
+  for(const actor of item.actors){if(actor.outfit)for(const file of ['data.json','data.atlas','data.png'])resources.add('/assets/spine/idols/'+actor.outfit+'/'+file);if(actor.portraits)for(const url of Object.values(actor.portraits))if(url)resources.add(url);}
+ }
  let next=0;const urls=[...resources];
  await Promise.all(Array.from({length:4},async()=>{while(next<urls.length){const url=urls[next++],response=await fetch(url);if(!response.ok)throw Error('Missing export asset: '+url);await response.arrayBuffer();}}));
+ if(document.fonts&&fontLoads.size){
+  await Promise.allSettled([...fontLoads].map(spec=>document.fonts.load(spec,sampleChars)));
+  await document.fonts.ready;
+ }
  if(entries.length)await window.show(entries[0]);
 };
 window.installCalibration=()=>{const marker=document.createElement('div');marker.id='export-calibration';marker.style.cssText='position:fixed;inset:0;z-index:99999;background:rgb(255,0,255)';document.body.append(marker);};

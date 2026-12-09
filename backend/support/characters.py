@@ -213,6 +213,16 @@ class Character:
     """Her character tag as Danbooru writes it, e.g. `sakuragi mano`, for her photos."""
     photo_appearance: str | None = None
     """Her looks as tags, e.g. `brown hair, medium hair, brown eyes`, for her photos."""
+    is_custom: bool = False
+    """Whether this character was added by the local user outside characters.toml."""
+    archived: bool = False
+    """Archived custom characters stay resolvable for existing stories but hidden from new-story pickers."""
+    role_group: str = "idol"
+    """Grouping for UI: `idol`, `staff`, or `custom`."""
+    portraits: tuple[tuple[str, Path], ...] = ()
+    """Optional static portrait images keyed by slot (`default` or one of the 7 emotions)."""
+    portrait_style: dict | None = None
+    """Optional framing tweaks (`scale`, `offset_y`, `flip_x`) for static portraits."""
 
     @property
     def photographed(self) -> bool:
@@ -325,6 +335,19 @@ def _parse_character(
     scsp_avatar = _optional_file(entry, "scsp_avatar", base, label)
     signature = _optional_file(entry, "signature", base, label)
 
+    portraits: list[tuple[str, Path]] = []
+    raw_portraits = entry.get("portraits")
+    if isinstance(raw_portraits, dict):
+        for slot, rel in raw_portraits.items():
+            if isinstance(slot, str) and isinstance(rel, str) and rel.strip():
+                p = base / rel
+                if p.is_file():
+                    portraits.append((slot, p))
+                else:
+                    log.warning("portrait %s (%s) of character %s is missing; skipping", slot, p, label)
+    raw_portrait_style = entry.get("portrait_style")
+    portrait_style = dict(raw_portrait_style) if isinstance(raw_portrait_style, dict) else None
+
     idol_id = entry.get("idol_id")
     # bool is an int in Python, but `idol_id = true` is a mistake all the same.
     if idol_id is not None and (type(idol_id) is not int or idol_id <= 0):
@@ -374,6 +397,8 @@ def _parse_character(
         bar_tolerance=_bar_name(entry, "bar_tolerance", label),
         photo_tag=_other_name(entry, "photo_tag", label),
         photo_appearance=_other_name(entry, "photo_appearance", label),
+        portraits=tuple(portraits),
+        portrait_style=portrait_style,
     )
 
 

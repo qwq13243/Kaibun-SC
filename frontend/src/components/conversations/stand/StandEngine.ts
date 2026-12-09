@@ -1,7 +1,7 @@
 import type { Outfit } from "@/lib/api";
 import { CALM, pickAnimations, pickIdle, type Emotion, type StandDirection } from "@/lib/standAnimations";
 import { FrameGate, MAX_PIXEL_RATIO, pixelRatio } from "@/lib/standFrames";
-import { numberedLimbLayers, repairOutfitRelay, resolveNumberedLimbLayers } from "./standSlots";
+import { namedLimbLayers, numberedLimbLayers, repairOutfitRelay, resolveNamedLimbLayers, resolveNumberedLimbLayers } from "./standSlots";
 
 import type {
   AnimationState,
@@ -53,6 +53,7 @@ type Pose = {
   animations: ReadonlyMap<string, number>;
   limbAlphas?: Map<Slot, number>;
   numberedLimbs: ReturnType<typeof numberedLimbLayers>;
+  namedLimbs: ReturnType<typeof namedLimbLayers>;
   /** 初始姿势下整个人的范围，取景据此计算。 */
   bounds: { x: number; y: number; width: number; height: number };
   /** 见过的剪裁，按剪裁附件记下它原本的结束插槽（见 `keepClipsEnding`）。 */
@@ -227,13 +228,15 @@ export class StandEngine {
     skeleton.getBounds(offset, size, []);
     const stateData = new spine.AnimationStateData(data);
     stateData.defaultMix = MIX_SECONDS;
+    const numberedLimbs = numberedLimbLayers(skeleton);
     return {
       url,
       skeleton,
       data,
       state: new spine.AnimationState(stateData),
       animations: new Map(data.animations.map((a) => [a.name, a.duration])),
-      numberedLimbs: numberedLimbLayers(skeleton),
+      numberedLimbs,
+      namedLimbs: namedLimbLayers(skeleton, numberedLimbs.slots),
       bounds: { x: offset.x, y: offset.y, width: size.x, height: size.y },
       clips: new Map(),
       // 立绘到之前的点头已经过去了，不补。
@@ -471,7 +474,7 @@ export class StandEngine {
     // authored state: many clips never key the hand slot's alpha at all.
     for(const [slot,alpha] of pose.limbAlphas||[])slot.color.a=alpha;
     pose.state.apply(pose.skeleton);
-    pose.limbAlphas=this.resolveLimbLayers(pose.skeleton, pose.numberedLimbs);
+    pose.limbAlphas=this.resolveLimbLayers(pose);
     const mouth=pose.state.getCurrent(TRACK.mouth);
     if(mouth){
       const deformed=new Set((mouth.animation.timelines||[]).flatMap(t=>'frameVertices' in t&&'slotIndex' in t&&typeof t.slotIndex==='number'?[t.slotIndex]:[]));
@@ -481,58 +484,15 @@ export class StandEngine {
     }
   }
 
-  private resolveLimbLayers(skeleton: Skeleton, numbered: Pose["numberedLimbs"]): Map<Slot,number> {
+  private resolveLimbLayers({ numberedLimbs, namedLimbs }: Pose): Map<Slot,number> {
     const authored=new Map<Slot,number>();
     const setAlpha=(slot:Slot,alpha:number)=>{
       if(slot.color.a===alpha)return;
       if(!authored.has(slot))authored.set(slot,slot.color.a);
       slot.color.a=alpha;
     };
-    resolveNumberedLimbLayers(numbered.paired, setAlpha);
-    const groups=new Map<string,{slot:Slot;variant:string}[]>();
-    for(const slot of skeleton.slots){
-      if(numbered.slots.has(slot))continue;
-      const name=slot.data.name||'',tokens=name.toLowerCase().split('_');
-      const side=/(?:^|_)([LR])\d*(?:_|$)/i.exec(name)?.[1].toUpperCase();
-      const part=tokens.includes('hand')?'hand':tokens.includes('arm')?['top','bottom','wrist'].find(p=>tokens.includes(p)):undefined;
-      if(name.startsWith('_')||!side||!part||!slot.getAttachment()||slot.color.a<=0.00001)continue;
-      let variant=/(?:^|_)(pocket|up|down|fold)\d*(?:_|$)/i.exec(name)?.[1].toLowerCase();
-      // A front/back/fist hand can share its forearm's branch even when its
-      // sprite name does not say up/down. Follow the actual rig hierarchy.
-      for(let bone=slot.bone;!variant&&bone;bone=bone.parent||undefined){
-        variant=/(?:^|_)(pocket|up|down|fold)\d*(?:_|$)/i.exec(bone.data.name)?.[1].toLowerCase();
-      }
-      const key=`${part==='hand'?'hand':'arm_'+part}:${side}`;
-      const rows=groups.get(key)||[];rows.push({slot,variant:variant||''});groups.set(key,rows);
-    }
-    for(const [key,rows] of groups){
-      if(!key.startsWith('arm_')||rows.length<2||!rows.some(r=>r.slot.color.a<0.99999))continue;
-      const winner=rows.reduce((best,row)=>row.slot.color.a>=best.slot.color.a?row:best);
-      for(const row of rows)setAlpha(row.slot,row===winner?1:0);
-      if(key.startsWith('arm_bottom:')){
-        const hands=groups.get('hand:'+key.split(':')[1])||[];
-        const matching=hands.filter(hand=>hand.variant===winner.variant);
-        for(const hand of hands){
-          // A fully opaque hand is sometimes intentionally reused by an up
-          // pose despite its down-named slot (for example Rinze's sad1).
-          if(hand.variant!==winner.variant&&(matching.length||hand.slot.color.a<0.99999))setAlpha(hand.slot,0);
-        }
-        if(matching.length===1)setAlpha(matching[0].slot,1);
-        else if(matching.length>1&&matching.some(hand=>hand.slot.color.a<0.99999)){
-          const chosen=matching.reduce((best,hand)=>hand.slot.color.a>=best.slot.color.a?hand:best);
-          for(const hand of matching)setAlpha(hand.slot,hand===chosen?1:0);
-        }
-      }
-    }
-    // Hand gesture sprites may cross-fade while the forearm keeps the same
-    // branch. Resolve that handoff independently of an arm-layer handoff.
-    for(const [key,rows] of groups){
-      if(!key.startsWith('hand:'))continue;
-      const visible=rows.filter(row=>row.slot.color.a>0.00001);
-      if(visible.length<2||!visible.some(row=>row.slot.color.a<0.99999))continue;
-      const winner=visible.reduce((best,row)=>row.slot.color.a>=best.slot.color.a?row:best);
-      for(const row of visible)setAlpha(row.slot,row===winner?1:0);
-    }
+    resolveNumberedLimbLayers(numberedLimbs.paired, setAlpha);
+    resolveNamedLimbLayers(namedLimbs, setAlpha);
     return authored;
   }
 

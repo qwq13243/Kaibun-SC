@@ -985,3 +985,25 @@ idol_id = 91  # 她不是偶像，这是 ShinyColorsDB 给事务员的编号
 default_outfit = "stand/2040910010"  # 【２８３プロの日常】
 greeting = "[softly] 事務員の七草はづきです～。今日からよろしくお願いしますね、プロデューサーさん"
 greeting_subtitle = "我是事务员七草はづき～。从今天起请多关照，制作人。"
+
+[[characters]]
+id = "amai"
+name = "天井努"
+name_zh = "天井努"
+name_kana = "あまい つとむ"
+name_romaji = "Amai Tsutomu"
+intro = "283プロ的社长，不是偶像。沉稳克制、洞察敏锐，常在背光处守护着事务所的运转，把偶像与现场托付给制作人，偶尔也会被叶月催交经费单据。"
+voice_id = ""
+sheet = "sheets/amai.md"
+color = "#2f3e52"
+birthday = "01-01"
+age = 42
+speakers = ["社長", "天井", "天井社長", "天井努"]
+
+[characters.portraits]
+default = "portraits/amai/default.png"
+
+[characters.portrait_style]
+scale = 1.45
+offset_y = 40
+flip_x = false

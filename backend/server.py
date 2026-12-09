@@ -144,6 +144,11 @@ def create_app(store, adapter, api_token=None):
         result['base_fingerprint'] = fingerprint(doc)
         result['revision_history_count'] = len(doc.get('revision_history') or [])
         result.pop('revision_history', None)
+        result['direction_history_count'] = len(doc.get('direction_history') or [])
+        result.pop('direction_history', None)
+        if isinstance(result.get('smart_import'), dict):
+            si = result['smart_import']
+            result['smart_import'] = dict(next_chunk=si.get('next_chunk', 0), total_chunks=len(si.get('chunks') or []))
         result['revision_undo'] = True if doc.get('revision_undo') else None
         if isinstance(result.get('production'), dict):
             # Readiness was recorded under the old pronunciation/cache rules.
@@ -186,15 +191,42 @@ def create_app(store, adapter, api_token=None):
         return result
 
     @app.post('/stories/{id}/export')
-    async def start_export(id: str, scene: int | None = None):
+    async def start_export(
+        id: str,
+        scene: int | None = None,
+        allow_voice_synthesis: bool = True,
+        mute_missing_audio: bool = False,
+    ):
         doc = scoped_export(story_or_404(id), scene)
         if doc.get('status') != 'ready':
             raise HTTPException(409, '请先完成故事的语音与演出')
-        if any(line.get('imported_untranslated') for s in doc['scenes'] for line in s['lines']):
-            raise HTTPException(422, '导入内容尚未整理为双语台词')
+        if any(
+            line.get('imported_untranslated')
+            or not str(line.get('ja') or '').strip()
+            or not str(line.get('zh') or '').strip()
+            for s in doc['scenes'] for line in s['lines']
+        ):
+            raise HTTPException(422, '导入内容尚未整理为完整双语台词')
         if any(line.get('performance_invalidated') for s in doc['scenes'] for line in s['lines']):
             raise HTTPException(422, '请先检查文字变化后失效的演出区间，并在微调中保存确认')
-        return exports.start(doc)
+        if any(line.get('voice_override_stale') for s in doc['scenes'] for line in s['lines']):
+            raise HTTPException(422, '有台词修改了日文但尚未更新或确认句内配音覆盖，请先在微调中处理后再导出')
+        if not allow_voice_synthesis and not mute_missing_audio:
+            targets, ready = voice_inventory(store, adapter, doc)
+            missing = [line['id'] for line in targets if line['id'] not in ready]
+            if missing:
+                return JSONResponse(
+                    status_code=422,
+                    content={
+                        'detail': f'导出已禁用自动补音，但仍有 {len(missing)} 条音轨尚未生成。请先在网页补齐配音，或启用静音占位导出。',
+                        'missing_audio': missing,
+                    },
+                )
+        return exports.start(
+            doc,
+            allow_voice_synthesis=allow_voice_synthesis,
+            mute_missing_audio=mute_missing_audio,
+        )
 
     @app.get('/stories/{id}/export-check')
     async def export_check(id: str, scene: int | None = None):
@@ -202,8 +234,21 @@ def create_app(store, adapter, api_token=None):
         targets, ready = voice_inventory(store, adapter, doc)
         missing = [line['id'] for line in targets if line['id'] not in ready]
         invalidated = [line['id'] for s in doc['scenes'] for line in s['lines'] if line.get('performance_invalidated')]
-        untranslated = [line['id'] for s in doc['scenes'] for line in s['lines'] if line.get('imported_untranslated')]
-        return dict(missing_audio=missing, performance_review=invalidated, untranslated=untranslated, voice_total=len(targets), ready=doc['status'] == 'ready' and not untranslated and not invalidated)
+        stale_overrides = [line['id'] for s in doc['scenes'] for line in s['lines'] if line.get('voice_override_stale')]
+        untranslated = [
+            line['id'] for s in doc['scenes'] for line in s['lines']
+            if line.get('imported_untranslated')
+            or not str(line.get('ja') or '').strip()
+            or not str(line.get('zh') or '').strip()
+        ]
+        return dict(
+            missing_audio=missing,
+            performance_review=invalidated,
+            stale_voice_overrides=stale_overrides,
+            untranslated=untranslated,
+            voice_total=len(targets),
+            ready=doc['status'] == 'ready' and not untranslated and not invalidated and not stale_overrides,
+        )
 
     @app.post('/stories/{id}/export/stop')
     async def stop_export(id: str, scene: int | None = None):
@@ -217,14 +262,14 @@ def create_app(store, adapter, api_token=None):
         return exports.status(doc)
 
     @app.get('/stories/{id}/export')
-    async def export_status(id: str, scene: int | None = None):
-        return exports.status(scoped_export(story_or_404(id), scene))
+    async def export_status(id: str, scene: int | None = None, allow_muted: bool = False):
+        return exports.status(scoped_export(story_or_404(id), scene), allow_muted=allow_muted)
 
     @app.get('/stories/{id}/export/download')
-    async def download_export(id: str, scene: int | None = None):
+    async def download_export(id: str, scene: int | None = None, allow_muted: bool = False):
         doc = scoped_export(story_or_404(id), scene)
         path = exports.output_path(doc)
-        if not exports.cached(doc):
+        if not exports.cached(doc, allow_muted=allow_muted):
             raise HTTPException(404, '视频尚未生成，请先导出')
         return FileResponse(path, media_type='video/mp4', filename=(doc.get('title') or '故事') + '.mp4')
 
@@ -245,6 +290,98 @@ def create_app(store, adapter, api_token=None):
     @app.get("/characters")
     async def characters():
         return adapter.catalog()
+
+    @app.get("/custom-characters")
+    async def list_custom_characters():
+        from custom_characters import story_character_usage
+        usage = await asyncio.to_thread(story_character_usage, store)
+        return adapter.custom_characters.list_payload(adapter.builtin_characters, usage)
+
+    class CustomCharacterBody(BaseModel):
+        id: str | None = Field(default=None, max_length=32)
+        name: str = Field(min_length=1, max_length=40)
+        short_name: str | None = Field(default=None, max_length=20)
+        name_zh: str | None = Field(default=None, max_length=40)
+        name_kana: str | None = Field(default=None, max_length=60)
+        intro: str = Field(default="", max_length=500)
+        sheet: str = Field(default="", max_length=12000)
+        color: str = Field(default="#5b8fd9", max_length=16)
+        voice_id: str = Field(default="", max_length=128)
+        speakers: list[str] = Field(default_factory=list, max_length=20)
+        portrait_style: dict | None = None
+        creating: bool | None = None
+
+    @app.post("/custom-characters")
+    async def save_custom_character(body: CustomCharacterBody):
+        from custom_characters import CustomCharacterError, story_character_usage
+        try:
+            saved = adapter.custom_characters.save_custom(body.model_dump(), adapter.builtin_characters, creating=body.creating)
+            adapter.reload_characters()
+            usage = await asyncio.to_thread(story_character_usage, store)
+            return dict(character=saved, catalog=adapter.catalog(), manager=adapter.custom_characters.list_payload(adapter.builtin_characters, usage))
+        except CustomCharacterError as error:
+            raise HTTPException(422, str(error)) from None
+
+    class BuiltinOverrideBody(BaseModel):
+        voice_id: str | None = Field(default=None, max_length=128)
+        portrait_style: dict | None = None
+
+    @app.post("/custom-characters/{cid}/override")
+    async def save_builtin_override(cid: str, body: BuiltinOverrideBody):
+        from custom_characters import CustomCharacterError, story_character_usage
+        try:
+            payload = body.model_dump(exclude_unset=True)
+            saved = adapter.custom_characters.save_override(cid, payload, adapter.builtin_characters)
+            adapter.reload_characters()
+            usage = await asyncio.to_thread(story_character_usage, store)
+            return dict(override=saved, catalog=adapter.catalog(), manager=adapter.custom_characters.list_payload(adapter.builtin_characters, usage))
+        except CustomCharacterError as error:
+            raise HTTPException(422, str(error)) from None
+
+    class PortraitUploadBody(BaseModel):
+        slot: Literal["default", "calm", "happy", "shy", "surprised", "sad", "angry", "thinking", "avatar"]
+        image: str | None = Field(default=None, max_length=14_000_000)
+        clear: bool = False
+
+    @app.post("/custom-characters/{cid}/portrait")
+    async def upload_character_portrait(cid: str, body: PortraitUploadBody):
+        from custom_characters import CustomCharacterError, story_character_usage
+        try:
+            saved = adapter.custom_characters.save_image(cid, body.slot, body.image, adapter.builtin_characters, clear=body.clear)
+            adapter.reload_characters()
+            usage = await asyncio.to_thread(story_character_usage, store)
+            return dict(asset=saved, catalog=adapter.catalog(), manager=adapter.custom_characters.list_payload(adapter.builtin_characters, usage))
+        except CustomCharacterError as error:
+            raise HTTPException(422, str(error)) from None
+
+    @app.post("/custom-characters/{cid}/delete")
+    async def delete_custom_character(cid: str):
+        from custom_characters import CustomCharacterError, story_character_usage
+        try:
+            usage = await asyncio.to_thread(story_character_usage, store)
+            result = adapter.custom_characters.delete_custom(cid, used_count=usage.get(cid, 0))
+            adapter.reload_characters()
+            return dict(result=result, catalog=adapter.catalog(), manager=adapter.custom_characters.list_payload(adapter.builtin_characters, usage))
+        except CustomCharacterError as error:
+            raise HTTPException(422, str(error)) from None
+
+    @app.post("/custom-characters/{cid}/restore")
+    async def restore_custom_character(cid: str):
+        from custom_characters import CustomCharacterError, story_character_usage
+        try:
+            saved = adapter.custom_characters.restore_custom(cid)
+            adapter.reload_characters()
+            usage = await asyncio.to_thread(story_character_usage, store)
+            return dict(character=saved, catalog=adapter.catalog(), manager=adapter.custom_characters.list_payload(adapter.builtin_characters, usage))
+        except CustomCharacterError as error:
+            raise HTTPException(422, str(error)) from None
+
+    @app.get("/custom-characters/{cid}/asset/{slot}")
+    async def custom_character_asset(cid: str, slot: str):
+        path = adapter.custom_characters.asset_path(cid, slot, adapter.builtin_characters)
+        if not path or not path.is_file():
+            raise HTTPException(404, "没有这个立绘素材")
+        return FileResponse(path, headers={"Cache-Control": "public,max-age=86400"})
 
     @app.get("/backgrounds")
     async def backgrounds():
@@ -347,7 +484,8 @@ def create_app(store, adapter, api_token=None):
 
     @app.post("/stories", status_code=202)
     async def create(body: NewStory):
-        if any(cid not in adapter.characters for cid in body.cast) or not body.premise.strip():
+        active = adapter.active_characters() if hasattr(adapter, "active_characters") else adapter.characters
+        if any(cid not in active for cid in body.cast) or not body.premise.strip():
             raise HTTPException(422, "请检查想法和出场人物")
         if any(cid not in body.cast or adapter.outfit(cid, oid) is None for cid, oid in body.outfits.items()):
             raise HTTPException(422, "请选择对应人物可用的服装")
@@ -367,6 +505,15 @@ def create_app(store, adapter, api_token=None):
 
     from revisions import install_revision_routes
     install_revision_routes(app, store, adapter, author, exports, story_or_404, presentation)
+    from script_import import install_import_routes
+    install_import_routes(app, store, adapter, author, presentation)
+    from stage_direction import install_direction_routes
+    install_direction_routes(app, store, adapter, author, exports, story_or_404, presentation)
+    from director_tools import install_director_tool_routes
+    install_director_tool_routes(app, store, adapter, author, exports, story_or_404, presentation)
+    if hasattr(adapter, "dialogue_themes"):
+        from dialogue_themes import install_dialogue_theme_routes
+        install_dialogue_theme_routes(app, store, adapter, story_or_404, presentation)
     from voice_jobs import install_voice_routes
     install_voice_routes(app, store, adapter, author, exports, story_or_404)
 
@@ -389,6 +536,11 @@ def create_app(store, adapter, api_token=None):
         screen_cast: list[str] | None = None
         actor_order: list[str] | None = None
         performance_segments: list[dict] | None = None
+        voice_cue: str | None = None
+        voice_text_override: str | None = None
+        confirm_voice_override: bool = False
+        stage_actions: dict[str, dict | None] | None = None
+        camera: dict | None = None
         edit_token: str | None = None
         regenerate: bool = False
 
@@ -408,8 +560,60 @@ def create_app(store, adapter, api_token=None):
         line["zh"] = body.zh.strip()
         if body.listener_state_persist is not None:
             line['listener_state_persist'] = body.listener_state_persist
+        ja_changed = False
         if body.ja is not None:
-            line["ja"] = body.ja.strip()
+            next_ja = body.ja.strip()
+            ja_changed = next_ja != line.get("ja")
+            line["ja"] = next_ja
+        from stage_direction import normalize_camera, normalize_stage_actions, normalize_voice_cue, normalize_voice_text_override
+        try:
+            if "voice_cue" in body.model_fields_set:
+                cue = normalize_voice_cue(body.voice_cue)
+                if cue is None:
+                    line.pop("voice_cue", None)
+                else:
+                    line["voice_cue"] = cue
+                line["directed_by"] = "user"
+            if "voice_text_override" in body.model_fields_set:
+                ov = normalize_voice_text_override(body.voice_text_override, adapter.tts_model)
+                old_ov = line.get("voice_text_override")
+                if ov is None:
+                    line.pop("voice_text_override", None)
+                    line.pop("voice_override_stale", None)
+                elif ov != old_ov:
+                    line["voice_text_override"] = ov
+                    line.pop("voice_override_stale", None)
+                else:
+                    # Same override sent back unchanged: only clear stale if explicitly confirmed;
+                    # if ja changed in this request without editing override, flag stale!
+                    if body.confirm_voice_override:
+                        line.pop("voice_override_stale", None)
+                    elif ja_changed:
+                        line["voice_override_stale"] = True
+                line["directed_by"] = "user"
+            elif ja_changed and line.get("voice_text_override"):
+                if body.confirm_voice_override:
+                    line.pop("voice_override_stale", None)
+                else:
+                    line["voice_override_stale"] = True
+            elif body.confirm_voice_override:
+                line.pop("voice_override_stale", None)
+            if "stage_actions" in body.model_fields_set:
+                sa = normalize_stage_actions(body.stage_actions, doc["outline"]["cast"])
+                if not sa:
+                    line.pop("stage_actions", None)
+                else:
+                    line["stage_actions"] = sa
+                line["directed_by"] = "user"
+            if "camera" in body.model_fields_set:
+                cam = normalize_camera(body.camera)
+                if cam is None:
+                    line.pop("camera", None)
+                else:
+                    line["camera"] = cam
+                line["directed_by"] = "user"
+        except ValueError as error:
+            raise HTTPException(422, str(error)) from None
         if body.voice_style is not None and line["speaker"] == "fuyuko":
             line["voice_style"] = body.voice_style
         if body.emotion is not None:
@@ -453,12 +657,14 @@ def create_app(store, adapter, api_token=None):
                 raise HTTPException(422, str(error)) from None
         if body.speakers is not None:
             people = list(dict.fromkeys(body.speakers))
-            allowed = set(doc['outline']['cast']) | {'producer'}
+            guest_ids = {g['id'] for g in doc['outline'].get('guests', [])}
+            allowed = set(doc['outline']['cast']) | {'producer'} | guest_ids
             if not people or len(people) > 7 or any(cid not in allowed for cid in people):
                 raise HTTPException(422, '请选择1至7位本篇发言人物')
             line['speaker'] = people[0]
             if len(people) > 1:
-                if 'producer' in people: raise HTTPException(422, '多人同声请选择偶像')
+                if any(cid not in doc['outline']['cast'] for cid in people):
+                    raise HTTPException(422, '多人同声请选择本篇正式角色')
                 line['speakers'] = people
                 selected = list(line.get('screen_cast') or [])
                 line['screen_cast'] = list(dict.fromkeys(people + selected))[:7]
@@ -473,8 +679,17 @@ def create_app(store, adapter, api_token=None):
         current_voice = [(target['id'], adapter.voice_signature(target)[0]) for target in targets]
         if previous_voice != current_voice:
             line['audio_revision'] = uuid.uuid4().hex
+        if not body.regenerate and body.edit_token:
+            line['last_fine_edit_token'] = body.edit_token
         store.save(doc)
         if body.regenerate:
+            if line.get('voice_override_stale'):
+                from revisions import fingerprint
+                return JSONResponse(status_code=409, content={
+                    'detail': '修改已保存，但日文变更后句内配音覆盖尚未同步。请更新覆盖文本、清除语气标签，或确认沿用旧稿后再重新配音。',
+                    'voice_override_stale': True,
+                    'saved_fingerprint': fingerprint(doc),
+                })
             try:
                 results = await asyncio.gather(*(author.production.produce_voice(id, target) for target in targets), return_exceptions=True)
                 if error := next((value for value in results if isinstance(value, Exception)), None):
@@ -485,9 +700,16 @@ def create_app(store, adapter, api_token=None):
                     'detail': '修改已保存；' + voice_failure(error) + '。原有配音文件保留。',
                     'saved_fingerprint': fingerprint(doc),
                 })
-        if body.edit_token:
-            line['last_fine_edit_token'] = body.edit_token
-        store.save(doc)
+            # Reload latest doc after awaiting external TTS so concurrent story-level updates
+            # (e.g. dialogue_theme_id unbind/delete) are never overwritten by the pre-TTS snapshot.
+            latest = store.get(id)
+            if latest is not None:
+                if body.edit_token:
+                    latest_line = next((l for sc in latest.get('scenes', []) for l in sc.get('lines', []) if l.get('id') == line_id), None)
+                    if latest_line is not None:
+                        latest_line['last_fine_edit_token'] = body.edit_token
+                        store.save(latest)
+                return presentation(latest)
         return presentation(doc)
 
     @app.post('/stories/{id}/lines/{line_id}/delete')
@@ -608,7 +830,10 @@ def create_app(store, adapter, api_token=None):
             line["ja"] = body.ja.strip()
         line["zh"] = body.zh.strip()
         from revisions import reconcile_performance, rebuild_memory
-        line.pop('imported_untranslated', None)
+        if str(line.get('ja') or '').strip() and str(line.get('zh') or '').strip():
+            line.pop('imported_untranslated', None)
+        else:
+            line['imported_untranslated'] = True
         reconcile_performance(previous_line, line, 'preserve')
         rebuild_memory(doc)
         store.save(doc)
@@ -619,8 +844,13 @@ def create_app(store, adapter, api_token=None):
         doc = story_or_404(id)
         if doc.get("status") != "tuning" or author.busy(id) or doc.get("revision_progress", {}).get("status") == "working":
             raise HTTPException(409, "请等待当前调整完成")
-        if doc.get('tuning') == 'script' and any(l.get('imported_untranslated') for scene in doc['scenes'] for l in scene['lines']):
-            raise HTTPException(422, '导入内容尚未整理为双语台词，请先生成并应用修改预览，或逐句编辑日文和中文')
+        if doc.get('tuning') == 'script' and any(
+            l.get('imported_untranslated')
+            or not str(l.get('ja') or '').strip()
+            or not str(l.get('zh') or '').strip()
+            for scene in doc['scenes'] for l in scene['lines']
+        ):
+            raise HTTPException(422, '导入内容尚未整理为完整双语台词（存在未翻译或空日文/空中文行），请先补全后再进入制作')
         doc["tuning"] = "script" if doc.get("tuning") == "outline" else "production"
         doc.update(status="queued", phase="准备生成", error=None)
         store.save(doc)
@@ -794,6 +1024,13 @@ def create_app(store, adapter, api_token=None):
         if id in author.tasks:
             return presentation(doc)
         progress = doc.get('revision_progress') or {}
+        if doc.get('smart_import') and doc.get('status') in ('interrupted', 'failed', 'queued'):
+            if len(author.tasks) >= 3 and id not in author.tasks:
+                raise HTTPException(409, "稍后再试")
+            doc.update(status='queued', phase='正在恢复自由文本整理', error=None)
+            store.save(doc)
+            app.state.resume_smart_import(doc)
+            return presentation(doc)
         if doc.get('revision_request') and progress.get('status') in ('failed', 'interrupted'):
             doc['status'] = 'tuning'
             store.save(doc)

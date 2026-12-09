@@ -19,6 +19,12 @@
 - Historical upstream commit: `654c20e5b0e523040b6366bbd1042510d2645134`.
 - The runtime JavaScript and proprietary game assets are NOT included. The historical license text is preserved in `frontend/public/vendor/spine-3.6/LICENSE` for reference. Supplying or distributing a runtime requires complying with its applicable Esoteric Software terms; the AGPL exception does not grant those third-party rights.
 
+## Rounded Mplus 1c fonts
+
+- Source: https://github.com/google/fonts/tree/main/ofl/roundedmplus1c (Copyright 2016 The Rounded M+ Project Authors)
+- License: SIL Open Font License, Version 1.1; preserved at `config/dialogue_themes/shiny-colors/OFL.txt`.
+- Bundled at `config/dialogue_themes/shiny-colors/RoundedMplus1c-Medium.ttf` and `RoundedMplus1c-Bold.ttf` for dialogue box rendering.
+
 ## Installed dependencies
 
 Python and npm dependencies are declared in `backend/pyproject.toml` and `frontend/package.json`, with exact resolutions in their lockfiles. Packages retain their own copyright notices and licenses. See the installed packages' metadata when redistributing dependency bundles.

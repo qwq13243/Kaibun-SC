@@ -1,6 +1,15 @@
 import type { Skeleton, SkeletonData, Slot } from "./spineRuntime";
 
 type Branch = { primary: Slot; layers: Slot[] };
+type NamedLayer = { slot: Slot; detail: boolean };
+type NamedGroup = Map<string, NamedLayer[]>;
+const HIDDEN = 0.00001;
+const OPAQUE = 0.99999;
+const LIMB_VARIANT = /(?:^|_)(pocket|up|down|fold)\d*(?:_|$)/i;
+
+function visibleAlpha(slot: Slot): number {
+  return slot.getAttachment() && slot.color.a > HIDDEN ? slot.color.a : 0;
+}
 
 export function numberedLimbLayers(skeleton: Skeleton) {
   const groups = new Map<string, Map<string, { primary?: Slot; layers: Slot[] }>>();
@@ -34,10 +43,10 @@ export function resolveNumberedLimbLayers(groups: Branch[][], setAlpha: (slot: S
     let active = 0;
     let blending = false;
     for (const branch of branches) {
-      const alpha = branch.primary.getAttachment() ? branch.primary.color.a : 0;
-      if (alpha <= 0.00001) continue;
+      const alpha = visibleAlpha(branch.primary);
+      if (!alpha) continue;
       active++;
-      blending ||= alpha < 0.99999;
+      blending ||= alpha < OPAQUE;
       if (alpha >= best) {
         best = alpha;
         winner = branch;
@@ -45,9 +54,73 @@ export function resolveNumberedLimbLayers(groups: Branch[][], setAlpha: (slot: S
     }
     if (!winner || active < 2 || !blending) continue;
     for (const branch of branches) {
-      if (branch === winner) setAlpha(branch.primary, 1);
+      if (branch === winner) {
+        for (const slot of branch.layers) if (visibleAlpha(slot)) setAlpha(slot, Math.min(1, slot.color.a / best));
+      }
       else for (const slot of branch.layers) setAlpha(slot, 0);
     }
+  }
+}
+
+export function namedLimbLayers(skeleton: Skeleton, excluded: Set<Slot>) {
+  const groups = new Map<string, NamedGroup>();
+  for (const slot of skeleton.slots) {
+    if (excluded.has(slot)) continue;
+    const name = slot.data.name ?? "";
+    if (name.startsWith("_")) continue;
+    const tokens = name.toLowerCase().split("_");
+    const side = /(?:^|_)([LR])\d*(?:_|$)/i.exec(name)?.[1].toUpperCase();
+    const part = tokens.includes("hand") ? "hand" : tokens.includes("sleeve") ? "sleeve" : tokens.includes("arm")
+      ? tokens.includes("bottm") ? "bottom" : ["top", "bottom", "wrist"].find(token => tokens.includes(token)) : undefined;
+    if (!side || !part) continue;
+    let variant = LIMB_VARIANT.exec(name)?.[1].toLowerCase();
+    for (let bone = slot.bone; !variant && bone; bone = bone.parent ?? undefined) {
+      variant = LIMB_VARIANT.exec(bone.data.name)?.[1].toLowerCase();
+    }
+    const key = `${part}:${side}`;
+    const group = groups.get(key) ?? new Map<string, NamedLayer[]>();
+    const branch = group.get(variant ?? "") ?? [];
+    branch.push({ slot, detail: tokens.some(token => ["b", "f", "line"].includes(token)) });
+    group.set(variant ?? "", branch);
+    groups.set(key, group);
+  }
+  return groups;
+}
+
+function branchAlpha(layers: NamedLayer[]): number {
+  const primary = layers.filter(layer => !layer.detail);
+  return (primary.length ? primary : layers).reduce((alpha, layer) => Math.max(alpha, visibleAlpha(layer.slot)), 0);
+}
+
+export function resolveNamedLimbLayers(groups: Map<string, NamedGroup>, setAlpha: (slot: Slot, alpha: number) => void) {
+  const resolve = (group: NamedGroup | undefined, prefer?: string, hand = false) => {
+    if (!group || group.size < 2) return;
+    const active = [...group].flatMap(([variant, layers]) => {
+      const alpha = branchAlpha(layers);
+      return alpha && (hand || variant) ? [{ variant, layers, alpha }] : [];
+    });
+    if (active.length < 2) return;
+    const preferred = active.find(branch => branch.variant === prefer);
+    const winner = preferred ?? active.reduce((best, branch) => branch.alpha >= best.alpha ? branch : best);
+    if (!hand || preferred || active.some(branch => branch.alpha < OPAQUE)) {
+      for (const branch of active) for (const { slot } of branch.layers) {
+        const alpha = visibleAlpha(slot);
+        if (alpha) setAlpha(slot, branch === winner ? Math.min(1, alpha / winner.alpha) : 0);
+      }
+    }
+    return winner.variant;
+  };
+  for (const side of ["L", "R"]) {
+    const upperVariant = resolve(groups.get(`top:${side}`));
+    const forearmHandoff = resolve(groups.get(`bottom:${side}`));
+    resolve(groups.get(`sleeve:${side}`), upperVariant);
+    resolve(groups.get(`wrist:${side}`), forearmHandoff);
+    const hand = groups.get(`hand:${side}`);
+    resolve(hand, forearmHandoff, true);
+    const visible = [...(hand?.values() ?? [])].flat().filter(layer => !layer.detail && visibleAlpha(layer.slot)).map(layer => layer.slot);
+    if (visible.length < 2 || !visible.some(slot => slot.color.a < OPAQUE)) continue;
+    const winner = visible.reduce((best, slot) => slot.color.a >= best.color.a ? slot : best);
+    for (const slot of visible) setAlpha(slot, slot === winner ? 1 : 0);
   }
 }
 

@@ -4,7 +4,7 @@ export type AudioTarget = { key: string; url: string };
 
 export function voiceKey(line: Line, id = line.id): string {
   return JSON.stringify([id, line.speaker, line.speakers, line.ja, line.emotion, line.kind,
-    line.voice_style, line.nichika_voice_style, line.audio_revision]);
+    line.voice_style, line.nichika_voice_style, line.voice_cue, line.voice_text_override, line.audio_revision]);
 }
 
 /** Bounded object URLs, shared in-flight reads, and cancellation on seeking. */

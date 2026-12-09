@@ -41,7 +41,7 @@ def speech_names(text, characters):
         for name in {row['name_ja'], row['name_zh']}:
             replacements[name] = full
         short, reading = row['short_name'], row['short_kana']
-        if reading and short != '透' and re.search(r'[一-龯々]', short):
+        if reading and short != '透' and row['name_ja'].endswith(short) and re.search(r'[一-龯々]', short):
             replacements[short] = reading
         if short and reading and row['name_ja'].endswith(short):
             surname = row['name_ja'][:-len(short)]

@@ -23,6 +23,10 @@ export function performancePose(line: Line, segment: PerformanceSegment | undefi
       p.mood=segment.emotion;p.faceAction=undefined;p.expression=undefined;
       if(!provided("mouth_action"))p.mouthAction=undefined;
       if(!provided("rest_mouth_action"))p.restMouthAction=undefined;
+    } else if(segment&&!speaker&&segment.actor_states?.[id]?.emotion&&!provided("expression")){
+      p.mood=segment.actor_states[id].emotion;p.faceAction=undefined;p.expression=undefined;
+      if(!provided("mouth_action"))p.mouthAction=undefined;
+      if(!provided("rest_mouth_action"))p.restMouthAction=undefined;
     }
     const manual=!!line.last_fine_edit_token||!!line.performance_segments?.length||!!segment;
     const exact=value("body_action");

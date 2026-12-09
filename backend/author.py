@@ -381,7 +381,9 @@ class Author:
                 self.store.save(doc)
                 if not doc["outline"] or doc.get("continuation"):
                     catalog = [{"id": c.id, **identity(c), "intro": c.intro,
-                                "relationship": CHARACTER_NOTES.get(c.id, "")} for c in self.adapter.characters.values()]
+                                "relationship": CHARACTER_NOTES.get(c.id, "")}
+                               for c in self.adapter.characters.values()
+                               if not getattr(c, "archived", False)]
                     raw = await self.request(
                         "你是《偶像大师 闪耀色彩》的剧本编剧。构思一个适合私人观看的对白剧大纲。\n" + creative_guidance("outline") + "\n" + NAME_RULES,
                         "用户想法：" + doc["premise"] + "\n指定角色：" + json.dumps(doc["requested_cast"]) +

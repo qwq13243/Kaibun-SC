@@ -39,7 +39,7 @@ function OutfitPicker({ actor, value, onChange, allowAutomatic }: { actor: Actor
       {!choices && !error && Array.from({ length: 3 }, (_, index) => <Skeleton key={index} className="h-40 w-full" />)}
     </div>}
     {open && choices && shown < choices.length && <Button type="button" variant="ghost" className="mt-2" onClick={() => setShown(count => count + pageSize)}>{t.moreOutfits}</Button>}
-    {open && choices?.length === 0 && <p role="status" className="mt-2 text-meta text-muted-foreground">该角色还没有可用的本地衣装。</p>}
+    {open && choices?.length === 0 && <p role="status" className="mt-2 text-meta text-muted-foreground">{actor.is_custom || actor.id === "amai" ? "该角色使用静态立绘（或头像兜底），可在「人物管理」中上传或更换多情绪立绘。" : "该角色还没有可用的本地衣装。"}</p>}
     {!choices && !error && open && <p role="status" className="mt-2 text-meta text-muted-foreground">{t.loadingOutfits}</p>}
     {open && error && <div role="alert" className="mt-2 flex items-center gap-2 text-meta text-muted-foreground">{error}<Button type="button" variant="ghost" onClick={() => setAttempt(value => value + 1)}>{t.retry}</Button></div>}
   </details>;

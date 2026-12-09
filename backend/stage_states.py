@@ -3,6 +3,7 @@ import json
 from functools import lru_cache
 
 from story_thoughts import is_story_thought
+from stage_direction import resolve_scene_stage_motions
 
 def cast_for(lines, index, cast):
     line = lines[index]
@@ -101,6 +102,7 @@ def _scene_shots(snapshot, cast, scope):
     scene = json.loads(snapshot)
     lines = scene['lines']
     visible = [cast_for(lines, index, cast) for index in range(len(lines))]
+    motions = resolve_scene_stage_motions(lines, visible)
     def lookup(_lines, index, _cast):
         return visible[index]
     result = {}
@@ -123,6 +125,7 @@ def _scene_shots(snapshot, cast, scope):
             pose['bodyAction'] = pose.get('bodyAction') or (line.get('body_actions') or {}).get(cid)
             poses[cid] = pose
         result[lid] = dict(cast=visible[index], poses=poses, thought=is_story_thought(line),
+                           stageMotion=motions[index], camera=line.get('camera'),
                            outfits=outfits.copy(), outfitSources=outfit_sources.copy(),
                            background=background, backgroundSource=background_source)
     return result

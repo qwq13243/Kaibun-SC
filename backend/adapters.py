@@ -26,6 +26,8 @@ from wardrobe import Wardrobe, complete_with_images
 from backgrounds import Backgrounds
 from outfit_policy import AUTO_EXCLUDED, DAILY_DEFAULTS
 from voice_errors import VoiceError
+from custom_characters import CustomCharacterStore
+from dialogue_themes import DialogueThemeStore
 
 
 def parenthesized_dialogue(text):
@@ -42,6 +44,9 @@ def parenthesized_dialogue(text):
 
 
 def story_voice_text(line, model):
+    override = (line.get("voice_text_override") or "").strip() if isinstance(line.get("voice_text_override"), str) else ""
+    if override:
+        return spoken_by(voiced(override), model)
     text = line["ja"]
     if line.get("kind") == "thought":
         # Story thoughts put meaningful words inside parentheses, unlike chat stage directions.
@@ -49,7 +54,12 @@ def story_voice_text(line, model):
     else:
         unwrapped=parenthesized_dialogue(text)
         if unwrapped is not None:text=unwrapped
-    return spoken_by(voiced(f"[{line['emotion']}] {text}"), model)
+    cue = (line.get("voice_cue") or "").strip() if isinstance(line.get("voice_cue"), str) else ""
+    if cue:
+        prefix = cue if cue.startswith("[") else f"[{cue}]"
+    else:
+        prefix = f"[{line['emotion']}]"
+    return spoken_by(voiced(f"{prefix} {text}"), model)
 
 
 class BackgroundSelector:
@@ -133,8 +143,11 @@ class ProjectAdapter:
         self.proxy = proxy_from_env()
         self.client = open_client(self.proxy.proxy_for("chat_llm"), httpx.Timeout(180, connect=15))
         self.llm = open_llm(self.settings, self.client)
-        self.characters = load_characters(characters_path_from_env())
-        self.characters = {cid: replace(character, default_outfit=DAILY_DEFAULTS[cid]) if cid in DAILY_DEFAULTS and character.default_outfit in AUTO_EXCLUDED else character for cid, character in self.characters.items()}
+        self.builtin_characters = load_characters(characters_path_from_env())
+        self.builtin_characters = {cid: replace(character, default_outfit=DAILY_DEFAULTS[cid]) if cid in DAILY_DEFAULTS and character.default_outfit in AUTO_EXCLUDED else character for cid, character in self.builtin_characters.items()}
+        self.custom_characters = CustomCharacterStore(data_root() / 'custom_characters')
+        self.dialogue_themes = DialogueThemeStore(data_root() / 'dialogue_themes')
+        self.characters = self.custom_characters.build_characters(self.builtin_characters)
         self.asset_root = project_path(os.environ.get("KAIBUN_ASSET_ROOT") or 'assets')
         self.stand_bounds = {}
         for c in self.characters.values():
@@ -166,11 +179,35 @@ class ProjectAdapter:
         from preset_director import PresetDirector
         self.preset_director = PresetDirector(self)
 
-    def has_voice(self, cid):
+    def reload_characters(self):
+        self.characters = self.custom_characters.build_characters(self.builtin_characters)
+        if hasattr(self, 'wardrobe'):
+            self.wardrobe.adapter.characters = self.characters
+            for cid in self.characters:
+                self.wardrobe.by_character.setdefault(cid, [])
+        if hasattr(self, 'scene_production'):
+            self.scene_production.wardrobe_policy.characters = self.characters
+        self._voice_signature.cache_clear()
+        return self.characters
+
+    def active_characters(self):
+        return {cid: c for cid, c in self.characters.items() if not getattr(c, 'archived', False)}
+
+    def effective_voice_id(self, cid):
+        if cid == 'producer':
+            return os.environ.get('KAIBUN_PRODUCER_VOICE_ID', '').strip()
+        override = self.custom_characters.override_voice_id(cid) if hasattr(self, 'custom_characters') else None
+        if override:
+            return override
+        if cid == 'amai':
+            env_voice = os.environ.get('KAIBUN_PRESIDENT_VOICE_ID', '').strip()
+            if env_voice:
+                return env_voice
         character = self.characters.get(cid)
-        voice = getattr(character, 'voice_id', '') if character else (
-            os.environ.get('KAIBUN_PRODUCER_VOICE_ID') if cid == 'producer' else '')
-        return bool(self.tts_key and voice)
+        return (getattr(character, 'voice_id', '') or '').strip() if character else ''
+
+    def has_voice(self, cid):
+        return bool(self.tts_key and self.effective_voice_id(cid))
 
     async def complete(self, system, user):
         chunks = []
@@ -219,35 +256,65 @@ class ProjectAdapter:
         for c in self.characters.values():
             outfit = c.default_outfit
             stand = None
-            if self.wardrobe.outfit(c.id, outfit):
+            if outfit and self.wardrobe.outfit(c.id, outfit):
                 stand = {"id": outfit, "url": f"/api/kaibun/stand/{outfit}/"}
+            portraits = {}
+            for slot, path in getattr(c, 'portraits', ()) or ():
+                if Path(path).is_file():
+                    try:
+                        version = Path(path).stat().st_mtime_ns
+                    except OSError:
+                        version = 0
+                    portraits[slot] = f"/api/kaibun/custom-characters/{c.id}/asset/{slot}?v={version}"
+            avatar_url = None
+            if c.avatar and Path(c.avatar).is_file():
+                try:
+                    av_version = Path(c.avatar).stat().st_mtime_ns
+                except OSError:
+                    av_version = 0
+                avatar_url = f"/api/kaibun/characters/{c.id}/avatar?v={av_version}"
             result.append(dict(**identity(c),
+                               color=c.color,
+                               intro=c.intro,
+                               is_custom=bool(getattr(c, 'is_custom', False)),
+                               archived=bool(getattr(c, 'archived', False)),
+                               role_group=getattr(c, 'role_group', 'idol'),
+                               has_voice=self.has_voice(c.id),
+                               voice_id_configured=bool(self.effective_voice_id(c.id)),
+                               portraits=portraits,
+                               portrait_style=getattr(c, 'portrait_style', None),
                                retired_default_outfits=[oid for oid in AUTO_EXCLUDED if self.wardrobe.outfit(c.id, oid)],
-                               avatar_url=f"/api/kaibun/characters/{c.id}/avatar" if c.avatar and Path(c.avatar).is_file() else None,
+                               avatar_url=avatar_url,
                                background_url=f"/api/kaibun/characters/{c.id}/background" if c.background else None,
                                stand=stand, stand_bounds=self.stand_bounds.get(c.id)))
         return result
 
     def voice_signature(self, line):
-        character = self.characters.get(line["speaker"])
-        voice = character.voice_id if character else os.environ.get("KAIBUN_PRODUCER_VOICE_ID", "")
+        voice = self.effective_voice_id(line["speaker"])
         if line["speaker"] == "fuyuko" and line.get("voice_style") == "idol":
             voice = os.environ.get("KAIBUN_FUYUKO_IDOL_VOICE_ID") or voice
         if line['speaker'] == 'nichika' and line.get('nichika_voice_style') == 'idol':
             voice = os.environ.get('KAIBUN_NICHIKA_IDOL_VOICE_ID') or 'b3757a5a71ba4078be1e25b446190975'
-        return self._voice_signature(line['ja'], line['emotion'], voice, self.tts_model, line.get('kind') == 'thought')
+        voice_cue = (line.get('voice_cue') or '').strip() if isinstance(line.get('voice_cue'), str) else ''
+        voice_override = (line.get('voice_text_override') or '').strip() if isinstance(line.get('voice_text_override'), str) else ''
+        return self._voice_signature(line['ja'], line['emotion'], voice, self.tts_model, line.get('kind') == 'thought', voice_cue, voice_override)
 
     @lru_cache(maxsize=8192)
-    def _voice_signature(self, ja, emotion, voice, model, thought):
+    def _voice_signature(self, ja, emotion, voice, model, thought, voice_cue='', voice_override=''):
         # Configuration/readings/character names belong to this adapter instance.
         # Content, effective voice and model stay in the key, so edits cannot
         # reuse an earlier line's audio signature.
-        line = dict(ja=ja, emotion=emotion, kind='thought' if thought else 'dialogue')
+        line = dict(ja=ja, emotion=emotion, kind='thought' if thought else 'dialogue',
+                    voice_cue=voice_cue, voice_text_override=voice_override)
         payload = "\n".join((ja, emotion, voice, model))
         if thought:
             payload += "\nstory-thought-v2"
         elif parenthesized_dialogue(ja) is not None:
             payload += "\nparenthesized-dialogue-v1"
+        if voice_cue:
+            payload += "\nvoice-cue-v1\n" + voice_cue
+        if voice_override:
+            payload += "\nvoice-override-v1\n" + voice_override
         original = story_voice_text(line, model)
         spoken = speech_names(original, self.characters)
         if spoken != original:

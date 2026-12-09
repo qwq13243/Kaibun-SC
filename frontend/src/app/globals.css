@@ -3,6 +3,53 @@
 @import "tw-animate-css";
 @import "./shadcn.css";
 
+@font-face {
+  font-family: "ShinyYuanti";
+  src: url("/api/kaibun/dialogue-themes/fonts/yuanti.woff2") format("woff2");
+  font-display: swap;
+}
+
+/* Match enza's order for the two complementary Japanese glyph subsets. */
+@font-face {
+  font-family: "ShinyHumming";
+  src: url("/api/kaibun/dialogue-themes/fonts/primula-HummingStd-E-2.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "ShinyHumming";
+  src: url("/api/kaibun/dialogue-themes/fonts/primula-HummingStd-E-1.woff2") format("woff2");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "ShinyRounded";
+  src: url("/api/kaibun/dialogue-themes/fonts/RoundedMplus1c-Medium.ttf") format("truetype");
+  font-weight: 400 500;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "ShinyRounded";
+  src: url("/api/kaibun/dialogue-themes/fonts/RoundedMplus1c-Bold.ttf") format("truetype");
+  font-weight: 600 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "AlimamaShuHeiTi";
+  src: url("/api/kaibun/dialogue-themes/fonts/AlimamaShuHeiTi.ttf") format("truetype");
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "TsunagiGothic";
+  src: url("/api/kaibun/dialogue-themes/fonts/TsunagiGothic.ttf") format("truetype");
+  font-display: swap;
+}
+
 /* 明暗跟随系统；.dark 把一棵子树强制成深色（例如通话层）。 */
 @custom-variant dark {
   @media (prefers-color-scheme: dark) {
@@ -321,6 +368,47 @@
 
 .dark {
   color-scheme: dark;
+}
+
+.explore-theme {
+  --background: #283447;
+  --foreground: #eef1f8;
+  --card: #324057;
+  --card-foreground: var(--foreground);
+  --popover: #35445d;
+  --popover-foreground: var(--foreground);
+  --primary: #cccef6;
+  --primary-foreground: #28314d;
+  --secondary: #46576f;
+  --secondary-foreground: var(--foreground);
+  --muted: #3d4c63;
+  --muted-foreground: #c0cce0;
+  --accent: #485771;
+  --accent-foreground: var(--foreground);
+  --destructive: #ffabac;
+  --border: #586881;
+  --input: #61738c;
+  --ring: #b2b7ea;
+  background-image: radial-gradient(ellipse at 95% 0%, #52516c 0%, transparent 48rem);
+  accent-color: var(--primary);
+}
+
+.explore-file {
+  display: block;
+  max-width: 100%;
+  margin-top: 0.5rem;
+  font-size: 0.8125rem;
+  color: var(--muted-foreground);
+}
+
+.explore-file::file-selector-button {
+  margin-inline-end: 0.625rem;
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.3rem 0.65rem;
+  background-color: var(--muted);
+  color: var(--foreground);
+  cursor: pointer;
 }
 
 /* 信（GLOSSARY.md「信」）：信纸一行的高度，字的行高和横线都按它；宽屏时大一点。 */
