@@ -629,7 +629,9 @@ export function DialogueStudio() {
 
           <p className="text-xs text-muted-foreground">
             {isBuiltin
-              ? "当前模板已锁定，点击「复制为新样式」即可自由编辑。"
+              ? draft?.id === "default-kaibun"
+                ? "内置「怪文书经典」会根据台词行数自动伸缩字幕框高度；点击「复制为新样式」后将转为固定尺寸画布框，可自由拖拽与缩放。"
+                : "当前模板已锁定，点击「复制为新样式」即可自由编辑。"
               : "点击蓝框或黄框可拖拽移动并四边四角缩放，顶部浮条可调字号与对齐；支持方向键微调、Ctrl+Z 撤销、Ctrl+Y 重做、Ctrl+S 保存。"}
           </p>
         </main>

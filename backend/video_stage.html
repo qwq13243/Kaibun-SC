@@ -17,9 +17,9 @@ html,body{margin:0;width:100%;height:100%;overflow:hidden;background:#242731;fon
 #stage{position:absolute;inset:0;overflow:hidden;z-index:1}
 .bank{position:absolute;inset:0;visibility:hidden}
 .background{position:absolute;inset:0;width:100%;height:100%;object-fit:cover}
-.actor{position:absolute;top:0;bottom:0}
+.actor{position:absolute;top:0;bottom:-8%}
 canvas{width:100%;height:100%;display:block}
-.portrait-wrap{position:absolute;inset:0;display:none;align-items:flex-end;justify-content:center;pointer-events:none;overflow:visible}
+.portrait-wrap{position:absolute;inset:0;padding-bottom:7.4074%;display:none;align-items:flex-end;justify-content:center;pointer-events:none;overflow:visible}
 .portrait{max-height:92%;max-width:46%;width:auto;height:auto;object-fit:contain;transform-origin:bottom center;display:block}
 .fallback{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:white;font-size:48px}
 #sub{position:absolute;z-index:20;bottom:30px;left:8%;width:84%;padding:15px 36px;border-radius:22px;text-align:center;font-weight:bold;font-size:48px;line-height:1.35;overflow-wrap:anywhere;color:white;-webkit-text-stroke:1px black;paint-order:stroke fill;text-shadow:0 1px 2px black}
@@ -146,9 +146,10 @@ async function prepareShot(item){
  for(const slot of bank.slots)if(!active?.slots.includes(slot))slot.engine?.setPaused(true);
  bank.key=key;return bank;
 }
+function isDefaultAutoTheme(theme){return !theme||(Boolean(theme.builtin)&&theme.id==='default-kaibun');}
 function renderDialogue(item){
  const theme=item.dialogueTheme;
- if(!theme){
+ if(isDefaultAutoTheme(theme)){
   dlLayer.style.display='none';sub.style.display='block';
   Object.assign(sub.style,subtitleLayout(item.zh||''));sub.style.backgroundColor=item.color+'c7';sub.textContent=item.zh||'';
   return;
@@ -194,7 +195,7 @@ function renderDialogue(item){
  }
 }
 
-function commitShot(bank,item){
+function commitShot(bank,item,playFx=true){
  healthy();
  if(active!==bank){
   if(active){active.node.style.visibility='hidden';for(const slot of active.slots)if(!bank.slots.includes(slot)){slot.node.style.display='none';slot.engine?.setPaused(true);}}
@@ -204,21 +205,23 @@ function commitShot(bank,item){
  }
  const reference=referenceHeight||Math.max(1,...item.actors.filter(a=>a.outfit).map(a=>a.height||1000));
  const ratio=item.actors.length<=3?.74:item.actors.length<=5?.82:.90;
- const height=reference*ratio,bottom=reference*(1.06-ratio);
+ const bleed=0.08;
+ const baseHeight=reference*ratio,baseBottom=reference*(1.06-ratio);
+ const height=baseHeight*(1+bleed),bottom=baseBottom-baseHeight*bleed;
  for(const [index,actor] of item.actors.entries()){
   const slot=bank.slots.find(s=>s.actor===actor.id);
   const m=actor.stageMotion||{};
-  const leftDur=m.animate_slot?moveDurationMs(m.move_speed):0;
-  const depthDur=m.animate_depth?moveDurationMs(m.move_speed):0;
+  const leftDur=playFx&&m.animate_slot?moveDurationMs(m.move_speed):0;
+  const depthDur=playFx&&m.animate_depth?moveDurationMs(m.move_speed):0;
   slot.node.style.width=innerWidth+'px';
-  slot.node.style.transformOrigin='bottom center';
+  slot.node.style.transformOrigin='50% 92.5926%';
   slot.node.style.transition=`left ${leftDur}ms cubic-bezier(0.22, 1, 0.36, 1), transform ${depthDur}ms cubic-bezier(0.22, 1, 0.36, 1), opacity 300ms ease`;
   slot.node.style.left=actorLeftPx(m.slot,index,item.actors.length,innerWidth);
   slot.node.style.transform=depthTransform(m.depth)||'';
-  playActorStageEffects(slot.fx,m,false);
+  if(playFx)playActorStageEffects(slot.fx,m,false);
   if(slot.engine)slot.engine.groundFrame={height,bottom};
  }
- playCameraEffect(stage,item.camera?.effect,false);
+ if(playFx)playCameraEffect(stage,item.camera?.effect,false);
  direct(bank,item);
  renderDialogue(item);
 }
@@ -258,7 +261,7 @@ window.prepare=async entries=>{
  const fontLoads=new Set();
  const sampleChars=entries.map(e=>`${e.speakerName||''}${e.zh||''}${e.ja||''}`).join('').slice(0,240)||'あいう漢字';
  for(const item of entries){
-  if(!item.dialogueTheme)subtitleLayout(item.zh||'');
+  if(isDefaultAutoTheme(item.dialogueTheme))subtitleLayout(item.zh||'');
   if(item.background)resources.add(item.background);
   if(item.dialogueTheme?.box?.imageUrl)resources.add(item.dialogueTheme.box.imageUrl);
   if(item.dialogueTheme?.nameplate?.imageUrl)resources.add(item.dialogueTheme.nameplate.imageUrl);
@@ -277,7 +280,7 @@ window.prepare=async entries=>{
   await Promise.allSettled([...fontLoads].map(spec=>document.fonts.load(spec,sampleChars)));
   await document.fonts.ready;
  }
- if(entries.length)await window.show(entries[0]);
+ if(entries.length){const bank=await prepareShot(entries[0]);commitShot(bank,entries[0],false);await painted();healthy();}
 };
 window.installCalibration=()=>{const marker=document.createElement('div');marker.id='export-calibration';marker.style.cssText='position:fixed;inset:0;z-index:99999;background:rgb(255,0,255)';document.body.append(marker);};
 window.renderStory=async entries=>{
@@ -288,12 +291,13 @@ window.renderStory=async entries=>{
   const transition=({short:400,medium:800,long:1400})[item.transition_length]||400;
   if(i&&item.transition==='pause')await wait(transition);
   if(i&&item.transition==='fade')await document.body.animate([{opacity:1},{opacity:0}],{duration:transition/2,fill:'forwards'}).finished;
-  if(start===null)await new Promise(resolve=>requestAnimationFrame(now=>{commitShot(prepared.bank,item);document.querySelector('#export-calibration')?.remove();start=now/1000;resolve();}));
-  else commitShot(prepared.bank,item);
+  if(start===null)await new Promise(resolve=>requestAnimationFrame(now=>{commitShot(prepared.bank,item,true);document.querySelector('#export-calibration')?.remove();start=now/1000;resolve();}));
+  else commitShot(prepared.bank,item,true);
   const playback=window.playLine(item);
   if(i&&item.transition==='fade')await document.body.animate([{opacity:0},{opacity:1}],{duration:transition/2,fill:'forwards'}).finished;
-  // Give the committed shot a paint before decoding the next shot; keep one audio clock.
-  pending=i+1<entries.length?painted().then(()=>prepareShot(entries[i+1])).then(bank=>({bank}),error=>({error})):null;
+  // Delay preparing the next shot until opening entrance/motion settles so SwiftShader never stalls frame 0..1s.
+  const prewarmDelay=Math.min(1100,Math.max(0,(item.duration||0)*1000-1600));
+  pending=i+1<entries.length?painted().then(()=>prewarmDelay>0?wait(prewarmDelay):null).then(()=>prepareShot(entries[i+1])).then(bank=>({bank}),error=>({error})):null;
   const timing=await playback;offsets.push(timing.started-start);
   console.log(JSON.stringify({progress:i+1}));healthy();
  }

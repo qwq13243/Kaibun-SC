@@ -114,17 +114,24 @@ export function DialogueOverlay({
 
   const { primary, secondary, primaryLang } = resolveSubtitleLines(theme, zh, ja);
   const css = computeDialogueCss(theme, speakerColor, primaryLang);
+  const isDefaultAuto = Boolean(theme.builtin) && theme.id === "default-kaibun";
 
   // Estimate auto-shrunk font size (1px step, deducting border-box thickness) to fit inside box height cleanly.
   const effBorder = theme.box.mode === "none" ? 0 : theme.box.borderWidth || 0;
-  const boxWpx = Math.max(120, (theme.box.width / 100) * BASE_W - effBorder * 2);
+  const boxWpx = isDefaultAuto ? BASE_W * 0.84 : Math.max(120, (theme.box.width / 100) * BASE_W - effBorder * 2);
   const boxHpx = Math.max(44, (theme.box.height / 100) * BASE_H - effBorder * 2);
-  const boxInnerH = Math.max(36, boxHpx - theme.box.paddingTop - theme.box.paddingBottom);
-  const boxInnerW = Math.max(120, boxWpx - theme.box.paddingLeft - theme.box.paddingRight);
+  const boxInnerH = isDefaultAuto
+    ? (primary.length <= 240 ? 183 : Math.max(183, BASE_H * 0.32)) - 30
+    : Math.max(36, boxHpx - theme.box.paddingTop - theme.box.paddingBottom);
+  const boxInnerW = isDefaultAuto
+    ? Math.max(120, BASE_W * 0.84 - 72)
+    : Math.max(120, boxWpx - theme.box.paddingLeft - theme.box.paddingRight);
   const totalChars = primary.length + (secondary ? Math.ceil(secondary.length * 0.85) : 0);
-  let fittedSize = theme.text.fontSize;
+  const maxFontStart = isDefaultAuto ? 48 : theme.text.fontSize;
+  const minFontFloor = isDefaultAuto ? 14 : theme.text.minFontSize;
+  let fittedSize = maxFontStart;
   let overflowAtMin = false;
-  let fittedLineHeight = theme.text.lineHeight;
+  let fittedLineHeight = isDefaultAuto ? 1.35 : theme.text.lineHeight;
   const estimateHeight = (s: number, lh: number) => {
     const linesAtSize = (text: string, charWidth: number) => {
       const charsPerLine = Math.max(1, Math.floor(boxInnerW / charWidth));
@@ -134,20 +141,20 @@ export function DialogueOverlay({
     const secondarySize = Math.max(10, Math.round(s * 0.72));
     return primaryHeight + (secondary ? linesAtSize(secondary, secondarySize * 1.02) * secondarySize * lh + 6 : 0);
   };
-  for (let s = theme.text.fontSize; s >= theme.text.minFontSize; s -= 1) {
-    const neededH = estimateHeight(s, theme.text.lineHeight);
+  for (let s = maxFontStart; s >= minFontFloor; s -= 1) {
+    const neededH = estimateHeight(s, fittedLineHeight);
     if (neededH <= boxInnerH || totalChars === 0) {
       fittedSize = s;
       break;
     }
-    if (s <= theme.text.minFontSize) {
+    if (s <= minFontFloor) {
       fittedSize = s;
       overflowAtMin = true;
     }
   }
-  if (overflowAtMin && !interactive) {
+  if (overflowAtMin && !interactive && !isDefaultAuto) {
     fittedLineHeight = Math.min(theme.text.lineHeight, 1.18);
-    for (let s = theme.text.minFontSize - 1; s >= 10; s -= 1) {
+    for (let s = minFontFloor - 1; s >= 10; s -= 1) {
       fittedSize = s;
       if (estimateHeight(s, fittedLineHeight) <= boxInnerH || s <= 10) break;
     }
@@ -382,10 +389,11 @@ export function DialogueOverlay({
             data-dialogue-box
             style={{
               position: "absolute",
-              left: boxLeft,
-              top: boxTop,
-              width: boxWidth,
-              height: boxHeight,
+              left: isDefaultAuto ? "8%" : boxLeft,
+              top: isDefaultAuto ? "auto" : boxTop,
+              bottom: isDefaultAuto ? "30px" : undefined,
+              width: isDefaultAuto ? "84%" : boxWidth,
+              height: isDefaultAuto ? "auto" : boxHeight,
               pointerEvents: interactive ? "auto" : "none",
               cursor: interactive ? "move" : "default",
               outline: interactive
@@ -535,7 +543,8 @@ export function DialogueOverlay({
                 left: undefined,
                 top: undefined,
                 width: "100%",
-                height: "100%",
+                height: isDefaultAuto ? "auto" : "100%",
+                padding: isDefaultAuto ? "15px 36px" : innerBoxCss.padding,
                 filter: boxFilter,
               }}
             >
